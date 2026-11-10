@@ -48,6 +48,7 @@ We have implemented the alert parser, public-IP filtering, lookup deduplication,
 
 **Scoring rule:** Suricata severity 1, 2, or 3 adds 40, 20, or 0 points. AbuseIPDB adds half its confidence score, rounded down. VirusTotal adds up to 30 points for malicious detections (10 each) and up to 10 for suspicious detections (5 each). The total is capped at 100. Scores below 30 are Low, 30–69 are Medium, and 70 or above are High. Missing provider data adds no points and is marked partial or unavailable.
 
+
 **Completion check:** Our sample alerts produce priorities and reasons. The pipeline also continues to score an alert when one provider fails, while marking its reputation data as partial.
 
 **Status: Prototype done. Scoring accuracy has not yet been evaluated with labeled traffic.**
@@ -90,7 +91,7 @@ For the final evaluation, we plan to compare cold-cache and warm-cache runs, mea
 - `src/dedup.py` — recent lookup tracking
 - `src/cache.py` — SQLite TTL cache for provider results
 - `src/api_clients.py` — asynchronous AbuseIPDB and VirusTotal requests
-- `src/scoring.py` — threat score, priority, and reason
+- `src/scoring_pipeline.py` — threat score, priority, and reason
 - `src/event_log.py` — JSONL assessment records
 - `src/metrics.py` — alert, cache, API, deduplication, and timing counters
 - `requirements.txt` — Python dependencies

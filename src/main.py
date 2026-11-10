@@ -10,7 +10,7 @@ import os
 import aiohttp
 
 from .api_clients import lookup_abuseipdb, lookup_virustotal
-from .scoring import score_threat
+from .scoring_pipeline import score_threat
 from .event_log import write_assessment
 from .metrics import Metrics
 from time import perf_counter
