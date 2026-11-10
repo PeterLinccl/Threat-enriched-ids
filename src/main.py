@@ -10,7 +10,10 @@ import os
 import aiohttp
 
 from .api_clients import lookup_abuseipdb, lookup_virustotal
-
+from .scoring import score_threat
+from .event_log import write_assessment
+from .metrics import Metrics
+from time import perf_counter
 
 async def main():
     """Read alerts and check which IP reputation results are available."""
@@ -22,8 +25,9 @@ async def main():
 
     tracker = RecentIPTracker(window_seconds=60)
     cache = ReputationCache()
+    metrics = Metrics()
     providers = ("abuseipdb", "virustotal")
-    
+
     load_dotenv()
     api_keys = {
     "abuseipdb": os.getenv("ABUSEIPDB_API_KEY"),
@@ -44,7 +48,7 @@ async def main():
             alert = parse_alert(line)
             if not alert:
                 continue
-
+            started = perf_counter()
             # Display every alert, including repeated alerts.
             print(f"ALERT src={alert['src_ip']} sig={alert['signature']}")
 
@@ -53,22 +57,28 @@ async def main():
                 ip = get_public_ip(alert.get(field))
                 if ip and ip not in candidate_ips:
                     candidate_ips.append(ip)
+                elif ip is None and alert.get(field) is not None:
+                    metrics.filtered_ips += 1
             pending = []
             for ip in candidate_ips:
                 for provider in providers:
                     result = cache.get(ip, provider)
 
                     if result is not None:
+                        metrics.cache_hits += 1
                         print(f"  CACHE HIT: {ip} / {provider}")
                         continue
 
+                    metrics.cache_misses += 1
                     print(f"  CACHE MISS: {ip} / {provider}")
+
                     key = (ip, provider)
 
                     if args.dry_run:
                         if tracker.should_lookup(key):
                             print(f"  NEW lookup needed: {ip} / {provider}")
                         else:
+                            metrics.duplicate_lookups += 1
                             print(f"  DUPLICATE lookup: {ip} / {provider}")
                         continue
 
@@ -76,8 +86,9 @@ async def main():
                         print(f"  SKIPPED: missing {provider} API key")
                         continue
 
-                        
+
                     if not tracker.should_lookup(key):
+                        metrics.duplicate_lookups += 1
                         print(f"  DUPLICATE lookup: {ip} / {provider}")
                         continue
 
@@ -86,7 +97,7 @@ async def main():
                             session, ip, api_keys[provider]
                         ))
                     )
-                    
+
             if pending:
                 results = await asyncio.gather(
                     *(job[2] for job in pending),
@@ -98,10 +109,31 @@ async def main():
                         tracker.forget((ip, provider))
                         if isinstance(result, asyncio.CancelledError):
                             raise result
+                        metrics.api_failures += 1
                         print(f"  LOOKUP FAILED: {ip} / {provider} ({result})")
                     else:
                         cache.put(ip, provider, result)
+                        metrics.api_successes += 1
                         print(f"  LOOKUP OK: {ip} / {provider} {result}")
+
+            if not args.dry_run:
+                for ip in candidate_ips:
+                    assessment = score_threat(
+                        alert["severity"],
+                        cache.get(ip, "abuseipdb"),
+                        cache.get(ip, "virustotal"),
+                    )
+                    print(
+                        f"  THREAT: {ip} / "
+                        f"{assessment['priority']} "
+                        f"(score={assessment['score']}, "
+                        f"reputation={assessment['reputation_status']})"
+                    )
+                    print(f"  REASON: {assessment['reason']}")
+                    write_assessment(alert, ip, assessment)
+
+            metrics.record_alert(perf_counter() - started)
+            print(f"  METRICS: {metrics.summary()}")
     finally:
         # Close the database when the program stops.
         await session.close()
@@ -109,4 +141,7 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

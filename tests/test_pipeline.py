@@ -60,6 +60,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                         "provider": "virustotal",
                         "ip": "1.2.3.4",
                         "malicious": 2,
+                        "suspicious": 0,
                     },
                 ]
 
@@ -68,6 +69,14 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(abuse.await_count, 1)
             self.assertEqual(vt.await_count, 2)
             self.assertIn("LOOKUP FAILED", output.getvalue())
+            final_metrics = [
+                line for line in output.getvalue().splitlines()
+                if "METRICS:" in line
+            ][-1]
+            self.assertIn("'cache_hits': 1", final_metrics)
+            self.assertIn("'cache_misses': 3", final_metrics)
+            self.assertIn("'api_successes': 2", final_metrics)
+            self.assertIn("'api_failures': 1", final_metrics)
 
             cache = ReputationCache(db_path)
             try:

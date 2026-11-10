@@ -2,11 +2,11 @@
 
 ## Our project goal
 
-We are building a service that reads Suricata EVE JSON alerts and enriches public IP addresses with reputation data. We filter invalid and non-public IPs, avoid unnecessary repeated lookups, and use a SQLite cache. When a result is not cached, we query AbuseIPDB and VirusTotal. Next, we will combine the alert and reputation results into a threat priority with an explanation. Firewall blocking is an optional lab extension.
+We are building a service that reads Suricata EVE JSON alerts and enriches public IP addresses with reputation data. We filter invalid and non-public IPs, avoid unnecessary repeated lookups, and use a SQLite cache. When a result is not cached, we query AbuseIPDB and VirusTotal. We combine alert severity and available reputation results into a threat score, priority, and readable reason. Firewall blocking is an optional lab extension.
 
 ## What we have built
 
-We have implemented the alert parser, public-IP filtering, lookup deduplication, SQLite TTL cache, and asynchronous AbuseIPDB and VirusTotal clients. Three offline tests passed, and both providers returned results during live checks with our sample alerts. We have not yet implemented threat scoring, logging and metrics, or integration with a real Suricata log.
+We have implemented the alert parser, public-IP filtering, lookup deduplication, SQLite TTL cache, asynchronous AbuseIPDB and VirusTotal clients, threat scoring, JSONL assessment logging, and runtime metrics. Three offline tests passed. Both providers returned results during live checks with our sample alerts. We have not yet connected our service to a real Suricata log or evaluated scoring accuracy with independently labeled traffic.
 
 ## Phase plan and completion checks
 
@@ -44,19 +44,21 @@ We have implemented the alert parser, public-IP filtering, lookup deduplication,
 
 ### Phase 5: Threat scoring
 
-**Work:** We will combine IDS alert severity with the provider data that is available. We will define Low, Medium, and High priority rules and include a readable reason. We will treat missing or failed provider data as unknown rather than as evidence that an IP is safe.
+**Work:** We combine Suricata alert severity, the AbuseIPDB confidence score, and VirusTotal malicious and suspicious counts using a documented rule. The result includes a score from 0 to 100, a Low, Medium, or High priority, and a readable reason. We label missing provider data as partial or unavailable.
 
-**Completion check:** The same evidence produces the same priority and explanation, and missing data is represented explicitly.
+**Scoring rule:** Suricata severity 1, 2, or 3 adds 40, 20, or 0 points. AbuseIPDB adds half its confidence score, rounded down. VirusTotal adds up to 30 points for malicious detections (10 each) and up to 10 for suspicious detections (5 each). The total is capped at 100. Scores below 30 are Low, 30–69 are Medium, and 70 or above are High. Missing provider data adds no points and is marked partial or unavailable.
 
-**Status: Pending.**
+**Completion check:** Our sample alerts produce priorities and reasons. The pipeline also continues to score an alert when one provider fails, while marking its reputation data as partial.
+
+**Status: Prototype done. Scoring accuracy has not yet been evaluated with labeled traffic.**
 
 ### Phase 6: Logging and metrics
 
-**Work:** We will save assessment records and measure alert count, filtered IP count, duplicate lookups, cache hits and misses, API errors, and processing time.
+**Work:** We append each assessment to `logs/assessments.jsonl`. During each run, we count alerts, filtered IP fields, lookups skipped by deduplication, cache hits and misses, API successes and failures, and average alert processing time.
 
-**Completion check:** We can export or summarize the results for our evaluation report and compare cold-cache with warm-cache runs.
+**Completion check:** Sample runs produced assessment records and metrics. We checked cold-cache and warm-cache behavior, and a dry-run with repeated alerts counted two skipped lookups without sending API requests.
 
-**Status: Pending.**
+**Status: Prototype done on sample alerts.**
 
 ### Phase 7: Optional firewall blocking
 
@@ -76,7 +78,7 @@ We have implemented the alert parser, public-IP filtering, lookup deduplication,
 
 ## Our next steps and evaluation
 
-We will implement threat scoring, then logging and metrics, and then connect the service to a real Suricata log. Firewall blocking remains optional. My teammate and I will coordinate ownership of the remaining implementation and evaluation work.
+Next, we will connect our Python service to a real Suricata EVE log from the VM and test the full workflow with controlled traffic. My teammate and I will coordinate the integration and evaluation work. Firewall blocking remains optional.
 
 For the final evaluation, we plan to compare cold-cache and warm-cache runs, measure API lookup and total processing time, and use independently labeled cases to evaluate prioritization and false positives. Our final deliverables are the code, evaluation report, and presentation.
 
@@ -88,6 +90,9 @@ For the final evaluation, we plan to compare cold-cache and warm-cache runs, mea
 - `src/dedup.py` — recent lookup tracking
 - `src/cache.py` — SQLite TTL cache for provider results
 - `src/api_clients.py` — asynchronous AbuseIPDB and VirusTotal requests
+- `src/scoring.py` — threat score, priority, and reason
+- `src/event_log.py` — JSONL assessment records
+- `src/metrics.py` — alert, cache, API, deduplication, and timing counters
 - `requirements.txt` — Python dependencies
 - `tests/sample_eve.json` — sample EVE data for local validation
 - `tests/dedup_demo.json` — repeated alerts for the deduplication demo
@@ -99,16 +104,17 @@ For the final evaluation, we plan to compare cold-cache and warm-cache runs, mea
 
 We use `tests/sample_eve.json` for local checks. It contains two alert events and one DNS event; we ignore the DNS event. We will use `logs/eve.json` when a real or runtime EVE log is available.
 
-Our current output shows each alert, cache hits and misses, and successful or failed provider lookups. For example:
+Our output shows each alert, provider and cache results, the threat assessment, and cumulative runtime metrics. For example, a sample alert with cached reputation data produced:
 
 ```text
 ALERT src=1.2.3.4 sig=ET SCAN Potential SSH Scan
   CACHE HIT: 1.2.3.4 / abuseipdb
-  CACHE MISS: 1.2.3.4 / virustotal
-  LOOKUP OK: 1.2.3.4 / virustotal
+  CACHE HIT: 1.2.3.4 / virustotal
+  THREAT: 1.2.3.4 / High (score=88, reputation=complete)
+  REASON: Suricata severity 2; AbuseIPDB confidence 76/100; VirusTotal 4 malicious, 0 suspicious
 ```
 
-The cache status depends on earlier runs. We will add the final threat priority and explanation in Phase 5.
+Provider results and scores can change. Assessment records are saved in `logs/assessments.jsonl`, and the `METRICS` line shows counts and average processing time for the current run.
 
 ## Running our project
 
