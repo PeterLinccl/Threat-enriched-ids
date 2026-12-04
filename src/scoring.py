@@ -1,4 +1,3 @@
-# src/scoring.py
 from dataclasses import dataclass
 from typing import Optional
 
@@ -63,7 +62,7 @@ def calculate_threat_score(
     # 4. Calculate final score out of 100
     total_score = min((api_confidence * 0.5) + priority_weight + freq_weight, 100.0)
 
-# 5. Map numeric score to Low / Medium / High priority
+    # 5. Map numeric score to Low / Medium / High priority
     if total_score >= 65.0:
         priority = "High"
     elif total_score >= 25.0:
