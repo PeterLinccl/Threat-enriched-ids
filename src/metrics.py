@@ -1,5 +1,5 @@
 class Metrics:
-    """Track pipeline activity during one program run."""
+    """Track processing time and queue wait separately for one run."""
 
     def __init__(self):
         self.alerts = 0
@@ -9,11 +9,15 @@ class Metrics:
         self.cache_misses = 0
         self.api_successes = 0
         self.api_failures = 0
+        self.rate_limited_skips = 0
+        self.max_queue_depth = 0
         self.total_processing_seconds = 0.0
+        self.total_queue_wait_seconds = 0.0
 
-    def record_alert(self, processing_seconds):
+    def record_alert(self, processing_seconds, queue_wait_seconds=0.0):
         self.alerts += 1
         self.total_processing_seconds += processing_seconds
+        self.total_queue_wait_seconds += queue_wait_seconds
 
     def summary(self):
         cache_lookups = self.cache_hits + self.cache_misses
@@ -31,8 +35,21 @@ class Metrics:
             ),
             "api_successes": self.api_successes,
             "api_failures": self.api_failures,
+            "rate_limited_skips": self.rate_limited_skips,
+            "max_queue_depth": self.max_queue_depth,
             "average_processing_ms": (
-                round(self.total_processing_seconds / self.alerts * 1000, 2)
+                round(
+                    self.total_processing_seconds / self.alerts * 1000,
+                    2,
+                )
+                if self.alerts
+                else None
+            ),
+            "average_queue_wait_ms": (
+                round(
+                    self.total_queue_wait_seconds / self.alerts * 1000,
+                    2,
+                )
                 if self.alerts
                 else None
             ),

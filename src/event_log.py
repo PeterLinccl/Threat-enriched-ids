@@ -3,13 +3,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-def write_assessment(alert, ip, assessment, log_path="logs/assessments.jsonl"):
-    """Append one threat assessment as a JSON line."""
+def write_assessment(
+    alert,
+    ip,
+    assessment,
+    log_path="logs/assessments.jsonl",
+):
+    """Append one assessment; ip=None means an alert-level assessment."""
     record = {
         "processed_at": datetime.now(timezone.utc).isoformat(),
         "alert_timestamp": alert["timestamp"],
         "src_ip": alert["src_ip"],
         "dest_ip": alert["dest_ip"],
+        "assessment_scope": "ip" if ip is not None else "alert",
         "ip": ip,
         "signature": alert["signature"],
         "severity": alert["severity"],

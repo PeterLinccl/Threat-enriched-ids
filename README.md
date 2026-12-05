@@ -2,11 +2,13 @@
 
 ## Our project goal
 
-We are building a service that reads Suricata EVE JSON alerts and enriches public IP addresses with reputation data. We filter invalid and non-public IPs, avoid unnecessary repeated lookups, and use a SQLite cache. When a result is not cached, we query AbuseIPDB and VirusTotal. We combine alert severity and available reputation results into a threat score, priority, and readable reason. Firewall blocking is an optional lab extension.
+We are building a service that reads Suricata EVE JSON alerts and enriches public IP addresses with reputation data. We filter invalid and non-public IPs, avoid unnecessary repeated lookups, and use a SQLite cache. When a result is not cached, we query AbuseIPDB and VirusTotal. We combine alert severity and available reputation results into a threat score, priority, and readable reason. We provide assessments for review and do not automatically block traffic.
 
 ## What we have built
 
-We have implemented the alert parser, public-IP filtering, lookup deduplication, SQLite TTL cache, asynchronous AbuseIPDB and VirusTotal clients, threat scoring, JSONL assessment logging, and runtime metrics. Three offline tests passed. Both providers returned results during live checks with our sample alerts. We have not yet connected our service to a real Suricata log or evaluated scoring accuracy with independently labeled traffic.
+We have implemented alert parsing, public-IP filtering, lookup deduplication, SQLite caching, asynchronous AbuseIPDB and VirusTotal clients, threat scoring, assessment logging, and runtime metrics. The active pipeline uses `src/scoring_pipeline.py`.
+
+Before this update, we queried both providers for the eight public IPs in a captured Suricata log, then replayed all 487 alerts using the cached results. The recorded results are below. This update adds internal-only alert assessments, complete-line reading, basic rotation handling, provider request pacing and quota cooldowns, and a bounded ingestion queue. These changes passed 24 offline tests on Linux/Python 3.12. Their performance and continuous processing on our Suricata VM still need to be tested. Scoring accuracy has not yet been evaluated with independently labeled scenarios.
 
 ## Phase plan and completion checks
 
@@ -36,61 +38,57 @@ We have implemented the alert parser, public-IP filtering, lookup deduplication,
 
 ### Phase 4: Asynchronous API clients
 
-**Work:** We query AbuseIPDB and VirusTotal for uncached public IPs. For each alert, we run eligible provider requests concurrently and normalize their responses. We handle failures independently: a successful response is cached, while a failed lookup can be retried on a later alert. We keep API keys outside the source code.
+**Work:** We query AbuseIPDB and VirusTotal for uncached public IPs. Requests to different providers can run concurrently. Each provider is paced separately: at least 1 second between AbuseIPDB request starts and 16 seconds between VirusTotal request starts. A successful result is cached. Ordinary failed lookups can retry on a later alert, subject to pacing. HTTP 429 starts a provider-wide cooldown, honoring a longer `Retry-After` value when available. Other uncached lookups for that provider are deferred during the cooldown.
 
-**Completion check:** Both providers return usable results; one provider's failure does not stop the other; repeated alerts reuse cached results; and failed requests can be retried.
+**Completion check:** Offline tests verify both response formats, successful-provider cache reuse, ordinary failure retry, request spacing, and 429 cooldown. Prior live requests to both APIs succeeded with the sample and captured alerts.
 
-**Status: Done. Three offline tests and live API lookups with sample alerts passed.**
+**Status: Implemented and verified offline. Updated quota handling still needs a VM integration check.**
 
 ### Phase 5: Threat scoring
 
-**Work:** We combine Suricata alert severity, the AbuseIPDB confidence score, and VirusTotal malicious and suspicious counts using a documented rule. The result includes a score from 0 to 100, a Low, Medium, or High priority, and a readable reason. We label missing provider data as partial or unavailable.
+**Work:** Our main pipeline calls `score_threat()` from `src/scoring_pipeline.py`. We combine alert severity, AbuseIPDB confidence, and VirusTotal malicious and suspicious counts. Each assessment includes a score from 0 to 100, a Low, Medium, or High priority, a reason, and a reputation-data status. This is our project's priority indicator, not a calibrated probability of malicious activity.
+
+If an alert has no public IP, we retain a severity-only assessment with `assessment_scope: "alert"`, `ip: null`, and `reputation_status: "unavailable"`. We do not send private IPs to the providers. The scoring weights and thresholds are unchanged. Alert frequency does not contribute to the active score.
 
 **Scoring rule:** Suricata severity 1, 2, or 3 adds 40, 20, or 0 points. AbuseIPDB adds half its confidence score, rounded down. VirusTotal adds up to 30 points for malicious detections (10 each) and up to 10 for suspicious detections (5 each). The total is capped at 100. Scores below 30 are Low, 30–69 are Medium, and 70 or above are High. Missing provider data adds no points and is marked partial or unavailable.
 
-
-**Completion check:** Our sample alerts produce priorities and reasons. The pipeline also continues to score an alert when one provider fails, while marking its reputation data as partial.
+**Completion check:** Regression tests preserve the observed scoring examples. The pipeline logs internal-only alerts and explicitly represents missing provider data. Tests verify calculation behavior, not detection accuracy.
 
 **Status: Prototype done. Scoring accuracy has not yet been evaluated with labeled traffic.**
 
 ### Phase 6: Logging and metrics
 
-**Work:** We append each assessment to `logs/assessments.jsonl`. During each run, we count alerts, filtered IP fields, lookups skipped by deduplication, cache hits and misses, API successes and failures, and average alert processing time.
+**Work:** We append assessments to a JSONL file. We count processed alerts, filtered IP fields, duplicate lookups, cache hits and misses, API successes and failures, lookups skipped during provider cooldown, and maximum queue depth. We measure average processing time and average queue wait separately.
 
-**Completion check:** Sample runs produced assessment records and metrics. We checked cold-cache and warm-cache behavior, and a dry-run with repeated alerts counted two skipped lookups without sending API requests.
+**Completion check:** Offline tests verify assessment records, metrics for failures and cooldown, and reader progress during an API wait. Before this update, a full captured-log replay produced 487 assessment records with complete reputation data; its recorded metrics are listed below.
 
-**Status: Prototype done on sample alerts.**
+**Status: Implemented and verified offline. Updated timing must be measured again on the target VM.**
 
-### Phase 7: Optional firewall blocking
+### Phase 7: Firewall blocking
 
-**Work:** If time permits, we will test proposed `iptables` actions in an isolated Ubuntu lab after the core enrichment workflow is stable. We will begin in a log-only or dry-run mode.
-
-**Completion check:** Each proposed action has a recorded reason and can be reviewed. This phase is optional.
-
-**Status: Optional.**
+**Status: Outside our project scope. We produce assessments for review and do not automatically block traffic.**
 
 ### Phase 8: Real Suricata integration
 
-**Work:** We will run our Python service where it can read a real Suricata EVE log. We will generate controlled traffic that produces known alerts and verify the complete workflow.
+**Work:** We have replayed a captured Suricata EVE log and processed all 487 alerts with the earlier pipeline. Next, we will run the updated Python service on the Suricata VM and verify that newly written alerts are read, enriched, scored, and logged.
 
-**Completion check:** Controlled traffic produces a Suricata alert, our service enriches it, and we can see a prioritized result end to end.
+**Completion check:** New traffic produces an alert and the running service processes it automatically. We will also check queue behavior, API cooldown, and log rotation on the VM.
 
-**Status: Pending.**
+**Status: Earlier captured-log replay passed. Continuous VM integration of this update remains pending.**
 
 ## Our next steps and evaluation
 
-Next, we will connect our Python service to a real Suricata EVE log from the VM and test the full workflow with controlled traffic. My teammate and I will coordinate the integration and evaluation work. Firewall blocking remains optional.
-
-For the final evaluation, we plan to compare cold-cache and warm-cache runs, measure API lookup and total processing time, and use independently labeled cases to evaluate prioritization and false positives. Our final deliverables are the code, evaluation report, and presentation.
+We have completed the updated offline tests and full captured-log replay on Windows. Next, we will test continuous processing on the Suricata VM and document the operations that produced the test alerts.
 
 ## Project structure
 
 - `src/main.py` — command-line entry point and monitoring workflow
-- `src/parser.py` — EVE JSON line parsing and alert extraction
+- `src/parser.py` — complete-line reading, basic rotation handling, and alert extraction
 - `src/ip_filter.py` — validation and selection of public IPs
 - `src/dedup.py` — recent lookup tracking
 - `src/cache.py` — SQLite TTL cache for provider results
-- `src/api_clients.py` — asynchronous AbuseIPDB and VirusTotal requests
+- `src/api_clients.py` — provider requests, response validation, and HTTP error details
+- `src/rate_limit.py` — per-provider request spacing and 429 cooldown
 - `src/scoring_pipeline.py` — threat score, priority, and reason
 - `src/event_log.py` — JSONL assessment records
 - `src/metrics.py` — alert, cache, API, deduplication, and timing counters
@@ -98,12 +96,16 @@ For the final evaluation, we plan to compare cold-cache and warm-cache runs, mea
 - `tests/sample_eve.json` — sample EVE data for local validation
 - `tests/dedup_demo.json` — repeated alerts for the deduplication demo
 - `tests/test_api_clients.py` — offline tests for both API clients
-- `tests/test_pipeline.py` — offline cache and failed-lookup retry test
-- `logs/eve.json` — planned path for a real or runtime EVE log
+- `tests/test_pipeline.py` — cache, retry, internal-only alert, queue, dry-run, and finite-replay tests
+- `tests/test_parser.py` — partial writes, UTF-8, rotation, truncation, and EOF tests
+- `tests/test_rate_limit.py` — request spacing, cooldown, and HTTP 429 tests
+- `tests/test_scoring_pipeline.py` — regression tests for the active scoring rules
+- `docs/results/replay_summary.md` — earlier observed replay results and their limits
+- `logs/eve.json` — captured Suricata EVE input for replay testing
 
 ## Input and current output
 
-We use `tests/sample_eve.json` for local checks. It contains two alert events and one DNS event; we ignore the DNS event. We will use `logs/eve.json` when a real or runtime EVE log is available.
+We use `tests/sample_eve.json` for small checks and `logs/eve.json` for captured-log replay. The captured file contains 487 alerts and eight unique public IPs. We skip non-alert events. Reputation information was queried during testing, after traffic capture; it does not reconstruct historical provider ratings.
 
 Our output shows each alert, provider and cache results, the threat assessment, and cumulative runtime metrics. For example, a sample alert with cached reputation data produced:
 
@@ -119,46 +121,72 @@ Provider results and scores can change. Assessment records are saved in `logs/as
 
 ## Running our project
 
-We run commands from the project root with the virtual environment activated. First, we install the dependencies:
+We use Python 3.11 or newer. Commands run from the repository root with the virtual environment activated:
 
 ```powershell
 python -m pip install -r requirements.txt
 ```
 
-We create a local `.env` file in the project root and replace these examples with our own API keys:
+We create a local `.env` file with our own keys:
 
 ```text
 ABUSEIPDB_API_KEY=your-own-key
 VIRUSTOTAL_API_KEY=your-own-key
 ```
 
-Git ignores `.env`. We do not put real keys in source files or this README.
+Git ignores `.env`. We keep actual keys outside source code and documentation.
 
-To preview lookup decisions without sending API requests, we run:
-
-```powershell
-python -m src.main --log tests/dedup_demo.json --from-start --dry-run
-```
-
-To process sample alerts and query providers when results are not cached, we run:
-
-```powershell
-python -m src.main --log tests/sample_eve.json --from-start
-```
-
-When a real Suricata EVE log is available at the planned location, we will run:
-
-```powershell
-python -m src.main --log logs/eve.json
-```
-
-`--from-start` processes existing log lines before waiting for new ones. Without it, our program waits for newly added lines. We press Ctrl+C to stop it. A cached result appears as `CACHE HIT` and does not trigger another API request.
-
-We run the offline tests with:
+### Offline checks
 
 ```powershell
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
+
+The update passed 24 tests on Linux/Python 3.12. The open-file rename test is skipped on Windows because open-file rename behavior differs; it is exercised on Linux. Tests use temporary files and mocked provider responses, without real API requests or writes to our normal assessment log.
+
+### Preview lookup decisions
+
+```powershell
+python -m src.main --log tests/dedup_demo.json --dry-run --once
+```
+
+Dry-run mode checks the cache and deduplication decisions, but sends no API requests and writes no threat assessments.
+
+### Replay a recording and exit automatically
+
+```powershell
+python -m src.main --log tests/sample_eve.json --once --assessment-log logs/sample_after_update.jsonl
+```
+
+For the full captured recording:
+
+```powershell
+python -u -m src.main --log logs/eve.json --once --assessment-log logs/replay_after_update.jsonl | Tee-Object -FilePath logs/replay_after_update_output.txt
+```
+
+`--once` reads existing content from the beginning, drains queued alerts, and exits at EOF. It is for a finished recording. It accepts a final complete JSON record without a newline. Use a new assessment-log filename for each run: assessment records are appended, not overwritten.
+
+Uncached provider results are queried and cached. Cached results normally expire after 3,600 seconds. VirusTotal request starts are spaced at least 16 seconds apart, so a replay with uncached IPs can take noticeably longer than a cached replay. A 429 response can leave assessments partial or unavailable. The program does not wait for quota recovery at the end of a finished recording or revise earlier assessments automatically; a later replay can retry after recovery.
+
+### Follow a live log on the VM
+
+With the actual log path and file-reading permissions configured on the VM:
+
+```bash
+python -u -m src.main --log /var/log/suricata/eve.json --assessment-log logs/live_assessments.jsonl
+```
+
+Without `--once`, we keep following the file until Ctrl+C. Without `--from-start`, we begin at the current file end. Add `--from-start` to include existing records before following new ones. In follow mode, the reader waits for a newline before emitting a record.
+
+### Queue and output behavior
+
+The default queue holds up to 1,000 parsed alerts. `--queue-size 100`, for example, uses a smaller queue. One consumer processes alerts and can query different providers concurrently. The producer can read ahead during API waits, but pauses when the queue is full. The queue absorbs bursts; it does not increase provider quotas.
+
+For an alert with public IPs, we write one assessment per distinct public IP. For an alert without a public IP, we write one alert-level assessment with no external lookup. Consequently, an alert with two public IPs can produce two assessment records. `filtered_ips` counts fields rejected for lookup, not unique addresses or dropped alerts.
+
+Processing time starts when the consumer takes an alert and includes pacing, lookup, cache, output, and assessment logging work. Queue wait starts after parsing and is reported separately. Neither measures the full time from packet capture to assessment.
+
+Rate pacing and cooldown exist only in this process and reset on restart. Other applications using the same key share its account quota. A 429 starts at least a 60-second cooldown; longer server `Retry-After` values take precedence. Repeated 429s increase the fallback delay up to one hour. Deferred lookups are not counted as API failures because no HTTP request was made.
 
 ## Local validation results
 
@@ -245,6 +273,55 @@ Command:
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-Result: all three offline tests passed. We tested both provider response formats and verified that a failed provider can be retried without repeating a successful lookup.
+Earlier result: the original three offline tests passed. They covered both provider response formats and retry without repeating a successful lookup. The updated test suite also covers the fixes described above.
 
-We also ran `tests/sample_eve.json` with our locally configured API keys. AbuseIPDB and VirusTotal returned usable results for `1.2.3.4` and `8.8.8.8`. Later runs showed cache hits. Provider reputation values can change, so we do not treat the observed values as fixed expected results. We have not yet tested this workflow against a real Suricata log.
+We also ran `tests/sample_eve.json` with our locally configured API keys. AbuseIPDB and VirusTotal returned usable results for `1.2.3.4` and `8.8.8.8`. Later runs showed cache hits. Provider reputation values can change, so we do not treat the observed values as fixed expected results.
+
+### Earlier full captured-log replay
+
+Before the queue and reader update, we queried both APIs for the eight public IPs in small batches, then replayed all 487 alerts using those cached results.
+
+| Metric | Observed result |
+|---|---:|
+| Alerts processed and assessment records saved | 487 |
+| High / Medium / Low priorities | 4 / 132 / 351 |
+| Assessments with complete reputation data | 487 |
+| Cache hits / misses | 974 / 0 |
+| Cache hit rate | 100% |
+| API requests during the full cached replay | 0 |
+| Average processing time per alert | 1.06 ms |
+
+The four High assessments shared the BlackSun rule, severity 1, IP `103.224.182.211`, and score 70. These are four assessment records, not four confirmed attacks or distinct attack types. The rule was triggered in the captured traffic; its intended test scenario still needs confirmation.
+
+The 1.06 ms value is one earlier cached replay observation. It is not a benchmark of this update, a cold-cache API latency, or live capture-to-assessment latency. Detailed observations are in `docs/results/replay_summary.md`.
+
+## Current limitations
+
+- Continuous processing and basic rotation handling need validation on our Suricata VM.
+- The queue and quota state are in memory; there are no durable offsets or exactly-once guarantees across restarts. Abrupt shutdown can leave queued alerts unprocessed.
+- Basic rename and observed truncation are handled. A truncate followed by rapid regrowth beyond the previous position between checks can still be missed. An unfinished old-file fragment is discarded on rotation.
+- A provider cooldown can leave results partial or unavailable. Daily or account quotas may require waiting longer than the fallback cooldown.
+- We use one assessment consumer. Sustained traffic faster than enrichment fills the queue and delays processing.
+- Priorities are manually defined and have not been validated against independently labeled traffic. A Low score with missing data does not establish that traffic is safe.
+
+
+## Updated pipeline replay validation on Windows
+
+We tested the updated pipeline with the same captured log containing 487 alerts and eight unique public IPs. The first run made 16 successful API requests to populate the cache. We then repeated the replay using those cached results.
+
+| Metric | Initially uncached run | Cached repeat |
+|---|---:|---:|
+| Alerts processed | 487 | 487 |
+| API successes | 16 | 0 |
+| API failures | 0 | 0 |
+| Cache hits | 958 | 974 |
+| Cache misses | 16 | 0 |
+| Cache hit rate | 98.4% | 100% |
+| Lookups skipped during cooldown | 0 | 0 |
+| Maximum queue depth | 485 | 65 |
+| Average processing time per alert | 231.37 ms | 1.03 ms |
+| Average queue wait | 81,460.54 ms | 30.81 ms |
+
+The first run includes API request spacing and network waits. Queue wait measures time from parsing until processing starts; it is not API response time. These are recording replay observations, not live capture-to-assessment latency or scoring accuracy.
+
+The updated Windows test suite completed with 23 tests passing and one Linux-specific rename test skipped. Continuous processing on the Suricata VM remains to be validated.

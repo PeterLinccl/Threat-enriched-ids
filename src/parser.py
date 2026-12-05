@@ -3,43 +3,100 @@ import json
 import os
 
 
-async def tail_file(path: str, from_start: bool = False):
-    """Yield existing or newly appended lines from a log file."""
-    f = open(path, "r", encoding="utf-8", errors="ignore")
+async def tail_file(
+    path: str,
+    from_start: bool = False,
+    *,
+    follow: bool = True,
+    poll_interval: float = 0.2,
+):
+    """Read complete JSON lines; follow appends and basic log rotation."""
+    # Binary reads preserve UTF-8 characters split across separate writes.
+    file = open(path, "rb")
+    pending = b""
 
-    # Without --from-start, skip existing content and wait for new lines.
-    if not from_start:
-        f.seek(0, os.SEEK_END)
+    if not from_start and follow:
+        file.seek(0, os.SEEK_END)
 
-    while True:
-        line = f.readline()
+    try:
+        while True:
+            line = file.readline()
 
-        if not line:
-            # Pause briefly when no new line is available.
-            await asyncio.sleep(0.2)
-            continue
+            if line:
+                pending += line
 
-        # Remove the newline before passing the text to parse_alert().
-        yield line.strip()
+                if pending.endswith(b"\n"):
+                    yield pending.decode(
+                        "utf-8", errors="ignore"
+                    ).rstrip("\r\n")
+                    pending = b""
+
+                continue
+
+            if not follow:
+                # A finished recording may end without a newline.
+                if pending:
+                    yield pending.decode(
+                        "utf-8", errors="ignore"
+                    ).rstrip("\r\n")
+                return
+
+            try:
+                path_stat = os.stat(path)
+            except FileNotFoundError:
+                # The replacement file may appear shortly after rotation.
+                await asyncio.sleep(poll_interval)
+                continue
+
+            open_stat = os.fstat(file.fileno())
+
+            if (path_stat.st_dev, path_stat.st_ino) != (
+                open_stat.st_dev,
+                open_stat.st_ino,
+            ):
+                try:
+                    replacement = open(path, "rb")
+                except FileNotFoundError:
+                    await asyncio.sleep(poll_interval)
+                    continue
+
+                file.close()
+                file = replacement
+                pending = b""
+
+            elif path_stat.st_size < file.tell():
+                # The current file was truncated.
+                file.seek(0)
+                pending = b""
+
+            await asyncio.sleep(poll_interval)
+
+    finally:
+        file.close()
 
 
 def parse_alert(line: str):
-    """Extract the fields needed from one Suricata alert event."""
+    """Extract alert fields and skip malformed or non-alert events."""
     try:
         event = json.loads(line)
     except json.JSONDecodeError:
-        # Skip lines that are not valid JSON.
         return None
 
-    # EVE also contains DNS and other event types.
-    if event.get("event_type") != "alert":
+    if not isinstance(event, dict) or event.get("event_type") != "alert":
         return None
 
-    # Missing fields become None rather than stopping the parser.
+    details = event.get("alert")
+    if not isinstance(details, dict):
+        details = {}
+
+    severity = details.get("severity")
+    if type(severity) is not int:
+        severity = None
+
     return {
         "timestamp": event.get("timestamp"),
         "src_ip": event.get("src_ip"),
         "dest_ip": event.get("dest_ip"),
-        "signature": event.get("alert", {}).get("signature"),
-        "severity": event.get("alert", {}).get("severity"),
+        "signature": details.get("signature"),
+        "severity": severity,
     }
