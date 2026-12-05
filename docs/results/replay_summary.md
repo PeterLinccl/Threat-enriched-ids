@@ -52,7 +52,7 @@ Check the original files on the Windows development machine before publishing a 
 
 ## Interpretation limits
 
-Priority counts are not ground-truth attack counts or detection accuracy. We still need the traffic-generation steps, normal versus controlled-test labels, continuous VM validation, and new timing observations for the updated implementation.
+Priority counts are not ground-truth attack counts or detection accuracy. Updated Windows replay timings are recorded below. We still need the traffic-generation steps, normal versus controlled-test labels, and continuous validation on the Suricata VM.
 
 ## Updated pipeline replay validation on Windows
 

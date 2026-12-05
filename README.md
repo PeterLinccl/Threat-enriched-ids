@@ -8,7 +8,7 @@ We are building a service that reads Suricata EVE JSON alerts and enriches publi
 
 We have implemented alert parsing, public-IP filtering, lookup deduplication, SQLite caching, asynchronous AbuseIPDB and VirusTotal clients, threat scoring, assessment logging, and runtime metrics. The active pipeline uses `src/scoring_pipeline.py`.
 
-Before this update, we queried both providers for the eight public IPs in a captured Suricata log, then replayed all 487 alerts using the cached results. The recorded results are below. This update adds internal-only alert assessments, complete-line reading, basic rotation handling, provider request pacing and quota cooldowns, and a bounded ingestion queue. These changes passed 24 offline tests on Linux/Python 3.12. Their performance and continuous processing on our Suricata VM still need to be tested. Scoring accuracy has not yet been evaluated with independently labeled scenarios.
+We have added internal-only alert assessments, complete-line reading, basic rotation handling, provider request pacing and quota cooldowns, and a bounded ingestion queue. The pipeline passed 24 offline tests on Linux/Python 3.12. On Windows, 23 tests passed and one Linux-specific test was skipped. We also replayed all 487 captured alerts with the updated pipeline on Windows. The first run made 16 successful API requests for eight public IPs, and the cached repeat made no API requests. Continuous processing on the Suricata VM and scoring evaluation with labeled scenarios remain pending.
 
 ## Phase plan and completion checks
 
@@ -22,9 +22,9 @@ Before this update, we queried both providers for the eight public IPs in a capt
 
 ### Phase 2: IP filtering and deduplication
 
-**Work:** We validate both source and destination IPs. We only consider valid public addresses for external reputation lookups. We track recent lookups so repeated alerts do not trigger unnecessary requests. We still display every alert, including repeated ones.
+**Work:** We validate both source and destination IPs. We exclude invalid, non-public, and multicast addresses from external reputation lookups. We track recent lookups so repeated alerts do not trigger unnecessary requests. We still display every alert, including repeated ones.
 
-**Completion check:** We accept public addresses, reject private and invalid addresses, and identify repeated lookup attempts without dropping their alerts.
+**Completion check:** We accept public unicast addresses, reject private, invalid, and multicast addresses, and identify repeated lookup attempts without dropping their alerts.
 
 **Status: Prototype done.**
 
@@ -60,9 +60,9 @@ If an alert has no public IP, we retain a severity-only assessment with `assessm
 
 **Work:** We append assessments to a JSONL file. We count processed alerts, filtered IP fields, duplicate lookups, cache hits and misses, API successes and failures, lookups skipped during provider cooldown, and maximum queue depth. We measure average processing time and average queue wait separately.
 
-**Completion check:** Offline tests verify assessment records, metrics for failures and cooldown, and reader progress during an API wait. Before this update, a full captured-log replay produced 487 assessment records with complete reputation data; its recorded metrics are listed below.
+**Completion check:** Offline tests verify assessment records, metrics for failures and cooldown, and reader progress during an API wait. The updated pipeline processed all 487 captured alerts on Windows. The initially uncached run made 16 successful API requests with no API failures. The cached repeat recorded 974 cache hits, no cache misses, and no API requests. Processing time and queue wait are listed in the Windows replay results below.
 
-**Status: Implemented and verified offline. Updated timing must be measured again on the target VM.**
+**Status: Implemented and verified with offline tests and captured-log replay on Windows. Continuous VM validation remains pending.**
 
 ### Phase 7: Firewall blocking
 
@@ -70,11 +70,13 @@ If an alert has no public IP, we retain a severity-only assessment with `assessm
 
 ### Phase 8: Real Suricata integration
 
-**Work:** We have replayed a captured Suricata EVE log and processed all 487 alerts with the earlier pipeline. Next, we will run the updated Python service on the Suricata VM and verify that newly written alerts are read, enriched, scored, and logged.
+### Phase 8: Real Suricata integration
+
+**Work:** We have processed all 487 alerts from a captured Suricata EVE log using the updated pipeline on Windows. Next, we will run the updated Python service on the Suricata VM and verify that newly written alerts are read, enriched, scored, and logged automatically.
 
 **Completion check:** New traffic produces an alert and the running service processes it automatically. We will also check queue behavior, API cooldown, and log rotation on the VM.
 
-**Status: Earlier captured-log replay passed. Continuous VM integration of this update remains pending.**
+**Status: Updated captured-log replay passed on Windows. Continuous VM integration remains pending.**
 
 ## Our next steps and evaluation
 
@@ -100,7 +102,7 @@ We have completed the updated offline tests and full captured-log replay on Wind
 - `tests/test_parser.py` — partial writes, UTF-8, rotation, truncation, and EOF tests
 - `tests/test_rate_limit.py` — request spacing, cooldown, and HTTP 429 tests
 - `tests/test_scoring_pipeline.py` — regression tests for the active scoring rules
-- `docs/results/replay_summary.md` — earlier observed replay results and their limits
+- `docs/results/replay_summary.md` — earlier and updated replay results and their limits
 - `logs/eve.json` — captured Suricata EVE input for replay testing
 
 ## Input and current output

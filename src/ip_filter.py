@@ -2,7 +2,7 @@ import ipaddress
 
 
 def get_public_ip(value):
-    """Return a valid public IP, or None if it should not be queried."""
+    """Return a public unicast IP, or None if it should not be queried."""
     if not isinstance(value, str):
         return None
 
@@ -12,5 +12,8 @@ def get_public_ip(value):
         # Ignore missing or malformed IP addresses.
         return None
 
-    # Private and other non-global addresses should not go to reputation APIs.
-    return str(address) if address.is_global else None
+    # Exclude multicast and non-global addresses from reputation lookups.
+    if address.is_multicast or not address.is_global:
+        return None
+
+    return str(address)
