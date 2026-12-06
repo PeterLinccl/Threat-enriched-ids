@@ -172,14 +172,218 @@ Uncached provider results are queried and cached. Cached results normally expire
 
 ### Follow a live log on the VM
 
-With the actual log path and file-reading permissions configured on the VM:
+We run the Python engine on the same Ubuntu VM as Suricata. This test checks whether newly generated alerts are automatically read, enriched, scored, and logged.
+
+The commands below run on the Linux VM. Replace the project directory and Suricata log path if our VM uses different locations.
+
+#### 1. Update the project
+
+Open a terminal and enter the existing repository:
 
 ```bash
-python -u -m src.main --log /var/log/suricata/eve.json --assessment-log logs/live_assessments.jsonl
+cd ~/Threat-enriched-ids
+git status -sb
 ```
 
-Without `--once`, we keep following the file until Ctrl+C. Without `--from-start`, we begin at the current file end. Add `--from-start` to include existing records before following new ones. In follow mode, the reader waits for a newline before emitting a record.
+Save or commit any local changes before updating:
 
+```bash
+git switch main
+git pull --ff-only origin main
+git log -1 --oneline
+```
+
+#### 2. Prepare the Python environment
+
+We need Python 3.11 or newer:
+
+```bash
+python3 --version
+```
+
+If the VM does not already have a virtual environment, create one:
+
+```bash
+python3 -m venv .venv
+```
+
+Activate it and install the dependencies:
+
+```bash
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+#### 3. Configure API keys on the VM
+
+Open the local configuration file from the repository root:
+
+```bash
+nano .env
+```
+
+Add our own API keys:
+
+```text
+ABUSEIPDB_API_KEY=your-own-abuseipdb-key
+VIRUSTOTAL_API_KEY=your-own-virustotal-key
+```
+
+Save with Ctrl+O, press Enter, and exit with Ctrl+X.
+
+Check that both keys can be loaded without displaying their values:
+
+```bash
+python -c "import os; from dotenv import load_dotenv; load_dotenv('.env'); print('AbuseIPDB:', bool(os.getenv('ABUSEIPDB_API_KEY'))); print('VirusTotal:', bool(os.getenv('VIRUSTOTAL_API_KEY')))"
+```
+
+Both should print `True`. This confirms that the keys are loaded; successful API requests confirm that they work.
+
+We keep `.env` local. Git ignores this file.
+
+#### 4. Run the offline tests
+
+```bash
+python -m unittest discover -s tests -p "test_*.py" -v
+```
+
+The tests should finish with `OK`. They use mocked API responses and do not make real provider requests.
+
+#### 5. Check Suricata and the live log
+
+For a VM where Suricata runs as a system service:
+
+```bash
+sudo systemctl status suricata --no-pager
+```
+
+The expected status is `active (running)`. If the configured service is stopped, start it:
+
+```bash
+sudo systemctl start suricata
+```
+
+If Suricata is already running manually, keep that instance running.
+
+Confirm that the live EVE log exists:
+
+```bash
+sudo ls -l /var/log/suricata/eve.json
+```
+
+We use the file that Suricata is currently writing. The repository's captured `logs/eve.json` is used for recording replay.
+
+The user running Python must have permission to read the live log.
+
+#### 6. Terminal A: Start the Python engine
+
+From the repository root, with `.venv` activated:
+
+```bash
+mkdir -p logs
+```
+
+Start continuous processing and save the console output:
+
+```bash
+python -u -m src.main --log /var/log/suricata/eve.json --assessment-log logs/vm_live_assessments.jsonl 2>&1 | tee logs/vm_live_output.txt
+```
+
+Keep this terminal running. The engine may initially show no output while waiting for new alerts.
+
+We omit `--once` and `--from-start`, so the engine follows new records written after startup. In follow mode, it waits for a complete line ending in a newline.
+
+Use new output filenames for later test runs. Assessment records are appended to their file.
+
+#### 7. Terminal B: Watch new Suricata alerts
+
+Open a second terminal:
+
+```bash
+sudo tail -n 0 -F /var/log/suricata/eve.json | jq --unbuffered -c 'select(.event_type=="alert")'
+```
+
+If `jq` is not installed:
+
+```bash
+sudo apt install jq
+```
+
+Then run the monitoring command again.
+
+#### 8. Terminal C: Generate test traffic
+
+Open a third terminal and run the test request from Suricata's official quickstart:
+
+```bash
+curl http://testmynids.org/uid/index.html
+```
+
+This test requires rule `2100498` to be loaded and the request traffic to pass through the interface monitored by Suricata.
+
+The expected alert signature is:
+
+```text
+GPL ATTACK_RESPONSE id check returned root
+```
+
+Check both monitoring terminals:
+
+- Terminal B should show a new Suricata alert.
+- Terminal A should show the corresponding alert, provider or cache results, threat priority, reason, and metrics.
+
+For an uncached public IP, successful queries produce `LOOKUP OK`. Valid cached results produce `CACHE HIT`. VirusTotal request starts are spaced at least 16 seconds apart, so processing consecutive uncached IPs can take time.
+
+The test does not require a High priority. The score depends on the alert severity and available provider results.
+
+#### 9. Check the saved assessment
+
+In Terminal C, return to the repository root:
+
+```bash
+cd ~/Threat-enriched-ids
+tail -n 3 logs/vm_live_assessments.jsonl
+```
+
+Find the assessment matching the new alert's timestamp, signature, and IP addresses.
+
+Check that it contains:
+
+- `score`
+- `priority`
+- `reason`
+- `reputation_status`
+
+When usable results from both providers are available, `reputation_status` should be `complete`. One available provider produces `partial`; neither produces `unavailable`.
+
+The live integration check passes when a newly generated Suricata alert is automatically processed and its corresponding assessment is saved.
+
+We save the traffic-generation command, test time, console output, and assessment record as evidence. Once the expected assessments have been written, stop the Python engine with Ctrl+C.
+
+#### Troubleshooting
+
+| Observation | What to check |
+|---|---|
+| No new alert in Terminal B | Test request response, loaded rules, monitored interface, and EVE output path |
+| Alert appears in B but not A | Python process, input path, and file-reading permissions |
+| `missing ... API key` | The VM's `.env` and loaded environment variables |
+| HTTP 401 or 403 | Provider error details, API key, account activation, or permissions |
+| HTTP 404 | Request path and whether the requested report is available |
+| HTTP 429 or `DEFERRED` | Provider quota and cooldown; retry after recovery |
+| `reputation=partial` | Which provider result is missing or failed |
+
+If Python reports `Permission denied`, an administrator can grant the current user access to the current log:
+
+```bash
+sudo setfacl -m "u:$(id -un):rx" /var/log/suricata
+sudo setfacl -m "u:$(id -un):r" /var/log/suricata/eve.json
+```
+
+If `setfacl` is unavailable, install the `acl` package. These permissions apply to the current file; access after log rotation needs separate validation.
+
+This procedure verifies the live processing workflow. We evaluate scoring quality separately using documented normal and controlled test scenarios.
+
+Reference: [Suricata Quickstart Guide](https://docs.suricata.io/en/latest/quickstart.html).
 ### Queue and output behavior
 
 The default queue holds up to 1,000 parsed alerts. `--queue-size 100`, for example, uses a smaller queue. One consumer processes alerts and can query different providers concurrently. The producer can read ahead during API waits, but pauses when the queue is full. The queue absorbs bursts; it does not increase provider quotas.
