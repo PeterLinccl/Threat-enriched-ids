@@ -70,8 +70,6 @@ If an alert has no public IP, we retain a severity-only assessment with `assessm
 
 ### Phase 8: Real Suricata integration
 
-### Phase 8: Real Suricata integration
-
 **Work:** We have processed all 487 alerts from a captured Suricata EVE log using the updated pipeline on Windows. Next, we will run the updated Python service on the Suricata VM and verify that newly written alerts are read, enriched, scored, and logged automatically.
 
 **Completion check:** New traffic produces an alert and the running service processes it automatically. We will also check queue behavior, API cooldown, and log rotation on the VM.
@@ -510,24 +508,3 @@ The 1.06 ms value is one earlier cached replay observation. It is not a benchmar
 - We use one assessment consumer. Sustained traffic faster than enrichment fills the queue and delays processing.
 - Priorities are manually defined and have not been validated against independently labeled traffic. A Low score with missing data does not establish that traffic is safe.
 
-
-## Updated pipeline replay validation on Windows
-
-We tested the updated pipeline with the same captured log containing 487 alerts and eight unique public IPs. The first run made 16 successful API requests to populate the cache. We then repeated the replay using those cached results.
-
-| Metric | Initially uncached run | Cached repeat |
-|---|---:|---:|
-| Alerts processed | 487 | 487 |
-| API successes | 16 | 0 |
-| API failures | 0 | 0 |
-| Cache hits | 958 | 974 |
-| Cache misses | 16 | 0 |
-| Cache hit rate | 98.4% | 100% |
-| Lookups skipped during cooldown | 0 | 0 |
-| Maximum queue depth | 485 | 65 |
-| Average processing time per alert | 231.37 ms | 1.03 ms |
-| Average queue wait | 81,460.54 ms | 30.81 ms |
-
-The first run includes API request spacing and network waits. Queue wait measures time from parsing until processing starts; it is not API response time. These are recording replay observations, not live capture-to-assessment latency or scoring accuracy.
-
-The updated Windows test suite completed with 23 tests passing and one Linux-specific rename test skipped. Continuous processing on the Suricata VM remains to be validated.
