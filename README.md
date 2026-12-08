@@ -62,7 +62,7 @@ If an alert has no public IP, we retain a severity-only assessment with `assessm
 
 **Work:** We append assessments to a JSONL file. We count processed alerts, filtered IP fields, duplicate lookups, cache hits and misses, API successes and failures, lookups skipped during provider cooldown, and maximum queue depth. We measure average processing time and average queue wait separately.
 
-**Completion check:** Offline tests verify assessment records, metrics for failures and cooldown, and reader progress during an API wait. The updated pipeline processed all 487 captured alerts on Windows. The initially uncached run made 16 successful API requests with no API failures. The cached repeat recorded 974 cache hits, no cache misses, and no API requests. Processing time and queue wait are listed in the Windows replay results below.
+**Completion check:** Offline tests verify assessment records, metrics for failures and cooldown, and reader progress during an API wait. The updated pipeline processed all 487 captured alerts on Windows. The initially uncached run made 16 successful API requests with no API failures. The cached repeat recorded 974 cache hits, no cache misses, and no API requests.Detailed processing-time and queue-wait measurements are available in our [replay results](docs/results/replay_summary.md).
 
 **Status: Implemented and verified through offline tests, Windows replay, and live VM processing.**
 
@@ -70,11 +70,14 @@ If an alert has no public IP, we retain a severity-only assessment with `assessm
 
 **Status: Outside our project scope. We produce assessments for review and do not automatically block traffic.**
 
+### Phase 8: Real Suricata integration
+
 **Work:** We run Suricata and our Python engine on the same Ubuntu VM. The engine follows `/var/log/suricata/eve.json` and automatically processes new alerts.
 
 **Completion check:** Live traffic produced new Suricata alerts. The Python engine read them, used available provider or cached results, calculated priorities and reasons, and saved assessment records.
 
 **Status: Live VM integration verified. Long-running operation, log rotation, and actual provider quota exhaustion have not been fully evaluated on the VM.**
+
 ## Our next steps and evaluation
 
 We have completed offline testing, captured-log replay, and a live VM integration test.
@@ -516,7 +519,8 @@ This test verified the live processing workflow. It did not establish scoring ac
 
 ## Current limitations
 
-- Live alert processing was verified on our Suricata VM. Long-running operation, log rotation, and actual provider quota exhaustion still need further evaluation.- The queue and quota state are in memory; there are no durable offsets or exactly-once guarantees across restarts. Abrupt shutdown can leave queued alerts unprocessed.
+- Live alert processing was verified on our Suricata VM. Long-running operation, log rotation, and actual provider quota exhaustion still need further evaluation.
+- The queue and quota state are in memory; there are no durable offsets or exactly-once guarantees across restarts. Abrupt shutdown can leave queued alerts unprocessed.
 - Basic rename and observed truncation are handled. A truncate followed by rapid regrowth beyond the previous position between checks can still be missed. An unfinished old-file fragment is discarded on rotation.
 - A provider cooldown can leave results partial or unavailable. Daily or account quotas may require waiting longer than the fallback cooldown.
 - We use one assessment consumer. Sustained traffic faster than enrichment fills the queue and delays processing.
