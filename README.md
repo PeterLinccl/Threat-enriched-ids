@@ -8,7 +8,9 @@ We are building a service that reads Suricata EVE JSON alerts and enriches publi
 
 We have implemented alert parsing, public-IP filtering, lookup deduplication, SQLite caching, asynchronous AbuseIPDB and VirusTotal clients, threat scoring, assessment logging, and runtime metrics. The active pipeline uses `src/scoring_pipeline.py`.
 
-We have added internal-only alert assessments, complete-line reading, basic rotation handling, provider request pacing and quota cooldowns, and a bounded ingestion queue. The pipeline passed 24 offline tests on Linux/Python 3.12. On Windows, 23 tests passed and one Linux-specific test was skipped. We also replayed all 487 captured alerts with the updated pipeline on Windows. The first run made 16 successful API requests for eight public IPs, and the cached repeat made no API requests. Continuous processing on the Suricata VM and scoring evaluation with labeled scenarios remain pending.
+We added internal-only alert assessments, complete-line reading, basic rotation handling, provider request pacing, HTTP 429 cooldowns, and a bounded queue. All 24 offline tests passed on Linux/Python 3.12. On Windows, 23 passed and one Linux specific test was skipped.
+
+We replayed a recording containing 487 alerts and eight public IPs on Windows. The initially uncached run made 16 successful API requests, while the cached repeat made none. We also completed a live test on our Ubuntu Suricata VM. Newly generated alerts were processed automatically, and the output showed scoring, cache reuse for both providers, and saved assessment logs.
 
 ## Phase plan and completion checks
 
@@ -42,7 +44,7 @@ We have added internal-only alert assessments, complete-line reading, basic rota
 
 **Completion check:** Offline tests verify both response formats, successful-provider cache reuse, ordinary failure retry, request spacing, and 429 cooldown. Prior live requests to both APIs succeeded with the sample and captured alerts.
 
-**Status: Implemented and verified offline. Updated quota handling still needs a VM integration check.**
+**Status: Implemented. Real API requests succeeded during replay testing, and both providers' data was available during the live VM test. Request pacing and HTTP 429 cooldown behavior were tested offline.**
 
 ### Phase 5: Threat scoring
 
@@ -62,23 +64,20 @@ If an alert has no public IP, we retain a severity-only assessment with `assessm
 
 **Completion check:** Offline tests verify assessment records, metrics for failures and cooldown, and reader progress during an API wait. The updated pipeline processed all 487 captured alerts on Windows. The initially uncached run made 16 successful API requests with no API failures. The cached repeat recorded 974 cache hits, no cache misses, and no API requests. Processing time and queue wait are listed in the Windows replay results below.
 
-**Status: Implemented and verified with offline tests and captured-log replay on Windows. Continuous VM validation remains pending.**
+**Status: Implemented and verified through offline tests, Windows replay, and live VM processing.**
 
 ### Phase 7: Firewall blocking
 
 **Status: Outside our project scope. We produce assessments for review and do not automatically block traffic.**
 
-### Phase 8: Real Suricata integration
+**Work:** We run Suricata and our Python engine on the same Ubuntu VM. The engine follows `/var/log/suricata/eve.json` and automatically processes new alerts.
 
-**Work:** We have processed all 487 alerts from a captured Suricata EVE log using the updated pipeline on Windows. Next, we will run the updated Python service on the Suricata VM and verify that newly written alerts are read, enriched, scored, and logged automatically.
+**Completion check:** Live traffic produced new Suricata alerts. The Python engine read them, used available provider or cached results, calculated priorities and reasons, and saved assessment records.
 
-**Completion check:** New traffic produces an alert and the running service processes it automatically. We will also check queue behavior, API cooldown, and log rotation on the VM.
-
-**Status: Updated captured-log replay passed on Windows. Continuous VM integration remains pending.**
-
+**Status: Live VM integration verified. Long-running operation, log rotation, and actual provider quota exhaustion have not been fully evaluated on the VM.**
 ## Our next steps and evaluation
 
-We have completed the updated offline tests and full captured-log replay on Windows. Next, we will test continuous processing on the Suricata VM and document the operations that produced the test alerts.
+We have completed offline testing, captured-log replay, and a live VM integration test.
 
 ## Project structure
 
@@ -173,6 +172,8 @@ Uncached provider results are queried and cached. Cached results normally expire
 We run the Python engine on the same Ubuntu VM as Suricata. This test checks whether newly generated alerts are automatically read, enriched, scored, and logged.
 
 The commands below run on the Linux VM. Replace the project directory and Suricata log path if our VM uses different locations.
+
+Additional installation notes are available in our [Suricata VM setup guide](src/project_documentation_suricata_vm_setup_guide.txt).
 
 #### 1. Update the project
 
@@ -499,10 +500,23 @@ The four High assessments shared the BlackSun rule, severity 1, IP `103.224.182.
 
 The 1.06 ms value is one earlier cached replay observation. It is not a benchmark of this update, a cold-cache API latency, or live capture-to-assessment latency. Detailed observations are in `docs/results/replay_summary.md`.
 
+### Live Suricata VM test
+
+We ran Suricata and our Python engine together on an Ubuntu VM, with Suricata monitoring `enp0s3`. The engine followed `/var/log/suricata/eve.json` while we generated test traffic.
+
+The live output showed:
+
+- New BlackSun and Tor-related Suricata alerts were processed automatically.
+- IP `171.25.193.25` had cached results from both AbuseIPDB and VirusTotal.
+- Its assessments showed `reputation=complete` and High priority with a score of 100.
+- An internal-only alert was saved with a severity-only assessment and no external lookup.
+- Assessment records were written to JSONL.
+
+This test verified the live processing workflow. It did not establish scoring accuracy or measure live packet-capture-to-assessment latency. Priority values can change with alert severity and provider data.
+
 ## Current limitations
 
-- Continuous processing and basic rotation handling need validation on our Suricata VM.
-- The queue and quota state are in memory; there are no durable offsets or exactly-once guarantees across restarts. Abrupt shutdown can leave queued alerts unprocessed.
+- Live alert processing was verified on our Suricata VM. Long-running operation, log rotation, and actual provider quota exhaustion still need further evaluation.- The queue and quota state are in memory; there are no durable offsets or exactly-once guarantees across restarts. Abrupt shutdown can leave queued alerts unprocessed.
 - Basic rename and observed truncation are handled. A truncate followed by rapid regrowth beyond the previous position between checks can still be missed. An unfinished old-file fragment is discarded on rotation.
 - A provider cooldown can leave results partial or unavailable. Daily or account quotas may require waiting longer than the fallback cooldown.
 - We use one assessment consumer. Sustained traffic faster than enrichment fills the queue and delays processing.
